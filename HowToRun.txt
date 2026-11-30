@@ -1,301 +1,402 @@
-HOW TO RUN THIS PROJECT  (step by step, nothing assumed)
-=========================================================
+# Running the PQC Benchmark Project
 
-What you will end up with: every number, table and figure of the project,
-regenerated on your own machine, with ONE command:
+This guide covers installation, benchmark execution, optional experiments, individual analysis commands, and troubleshooting.
 
-        python3 run_all.py
+## 1. Requirements
 
-Everything below is only about getting to that point, and about the three
-optional extras (MQTT, ESP32, ProVerif).
+### Main benchmark
+- Raspberry Pi 4B running 64-bit Raspberry Pi OS (Debian), with internet access.
+- Approximately 2 GB of free disk space.
+- A 64-bit Linux computer can also run the project, but benchmark timings will differ from the paper.
 
-Anything written after a "$" is a command you type in a terminal (do not type
-the "$" itself). Press Enter after each command.
+### Optional experiments
+- MQTT: a Windows, Linux, or macOS computer on the same network as the Raspberry Pi.
+- ESP32: an ESP32-S3 board, USB cable, and Arduino IDE 2.x.
 
+## 2. Install dependencies
 
-WHAT YOU NEED
--------------
-  * A Raspberry Pi 4B with 64-bit Raspberry Pi OS (Debian), connected to the
-    internet.  This is the machine the paper used.
-    (Any 64-bit Linux computer also works, but timings will differ from the paper.)
-  * About 2 GB of free disk space.
-  * For the OPTIONAL extras only:
-      - a Windows/Linux/Mac PC on the same Wi-Fi/router (MQTT experiment)
-      - an ESP32-S3 board + USB cable + the Arduino IDE (ESP32 experiment)
+Run the following commands on the Raspberry Pi.
 
+### 2.1 Install system packages
 
-=========================================================
-PART 1 - INSTALL  (do this once, on the Raspberry Pi)
-=========================================================
+```bash
+sudo apt update
+sudo apt install -y git cmake ninja-build gcc g++ libssl-dev python3-venv python3-dev
+```
 
-Step 1.  Open a terminal on the Pi and install the build tools:
+### 2.2 Copy the project
 
-    $ sudo apt update
-    $ sudo apt install -y git cmake ninja-build gcc g++ libssl-dev python3-venv python3-dev
+Copy the project directory containing `run_all.py` to the Raspberry Pi. The example below assumes it is located at `~/pqc_benchmark`.
 
-Step 2.  Put the project folder on the Pi.
-    Copy the whole folder (the one containing run_all.py) to the Pi, for example
-    to  /home/pi/pqc_benchmark  .   Then go into it:
+```bash
+cd ~/pqc_benchmark
+```
 
-    $ cd ~/pqc_benchmark
+Run all subsequent project commands from this directory unless a step specifies otherwise.
 
-    (Use your real folder path if it is different. Every later command is run
-    from inside this folder.)
+### 2.3 Build and install liboqs
 
-Step 3.  Build liboqs, the post-quantum C library. It is not a pip package.
-    This downloads it, builds ONLY the six algorithms this project uses, and
-    installs it. It takes a few minutes.
+The project uses liboqs 0.16.0. Build the six required algorithms from source:
 
-    $ cd ~
-    $ git clone --depth 1 --branch 0.16.0 https://github.com/open-quantum-safe/liboqs.git
-    $ cd liboqs
-    $ cmake -GNinja -B build -DCMAKE_BUILD_TYPE=Release -DOQS_BUILD_ONLY_LIB=ON -DBUILD_SHARED_LIBS=ON -DOQS_MINIMAL_BUILD="KEM_ml_kem_512;KEM_ml_kem_768;KEM_ml_kem_1024;SIG_ml_dsa_44;SIG_ml_dsa_65;SIG_ml_dsa_87"
-    $ ninja -C build
-    $ sudo ninja -C build install
-    $ sudo ldconfig
-    $ cd ~/pqc_benchmark
+```bash
+cd ~
+git clone --depth 1 --branch 0.16.0 https://github.com/open-quantum-safe/liboqs.git
+cd liboqs
+cmake -GNinja -B build \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DOQS_BUILD_ONLY_LIB=ON \
+  -DBUILD_SHARED_LIBS=ON \
+  -DOQS_MINIMAL_BUILD="KEM_ml_kem_512;KEM_ml_kem_768;KEM_ml_kem_1024;SIG_ml_dsa_44;SIG_ml_dsa_65;SIG_ml_dsa_87"
+ninja -C build
+sudo ninja -C build install
+sudo ldconfig
+cd ~/pqc_benchmark
+```
 
-    (The paper used liboqs 0.16.0-rc1; this project was re-tested with 0.16.0.)
+The paper used liboqs 0.16.0-rc1. The project was re-tested with liboqs 0.16.0.
 
-Step 4.  Create a private Python environment and install the Python packages:
+### 2.4 Create the Python environment
 
-    $ python3 -m venv .venv
-    $ source .venv/bin/activate
-    $ pip install -r requirements.txt
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+```
 
-    IMPORTANT: "source .venv/bin/activate" must be typed again every time you
-    open a NEW terminal, before using the project. Your prompt then starts with
-    "(.venv)".
+Activate the environment whenever opening a new terminal:
 
-Step 5.  Check that the install worked:
+```bash
+source .venv/bin/activate
+```
 
-    $ python3 -c "import oqs; print(oqs.oqs_version())"
-        -> should print:  0.16.0
-    $ python3 run.py test
-        -> should end with:  All integration tests passed.
+### 2.5 Verify the installation
 
-    If either fails, go to PART 6.
+```bash
+python3 -c "import oqs; print(oqs.oqs_version())"
+```
 
+Expected version:
 
-=========================================================
-PART 2 - SET THE CPU SPEED  (recommended, before every full run)
-=========================================================
+```text
+0.16.0
+```
 
-The paper's timings were taken with the Pi's CPU locked at full speed. Do this
-so your results are comparable (it resets at reboot):
+Run the integration tests:
 
-    $ echo performance | sudo tee /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor
-    $ cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq
-        -> shows the speed in kHz (the paper used 1800000 = 1800 MHz)
+```bash
+python3 run.py test
+```
 
-Also: let the Pi sit idle during a run (close other programs) and keep it
-cool. The benchmarks stop above 72 C; run_all.py waits automatically if the
-CPU gets hot between steps.
+Expected final message:
 
+```text
+All integration tests passed.
+```
 
-=========================================================
-PART 3 - RUN EVERYTHING
-=========================================================
+If either check fails, see [Troubleshooting](#8-troubleshooting).
 
-Make sure the environment is active (your prompt starts with "(.venv)"; if not:
-"source .venv/bin/activate"), and you are inside the project folder.
+## 3. Configure the Raspberry Pi for benchmarking
 
-3a. A quick check first (takes a few minutes; tiny sample sizes; writes to results_quick/,
-    plots_quick/ and logs_quick/, so it never touches real results):
+The paper's benchmark timings were collected with the Pi CPU governor set to `performance`. Set it before a full benchmark run:
 
-    $ python3 run_all.py --quick
+```bash
+echo performance | sudo tee /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor
+cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq
+```
 
-    At the end you should see a SUMMARY list with no FAILED lines.
+The second command reports the current CPU frequency in kHz. The paper used 1,800,000 kHz (1800 MHz).
 
-3b. The real run. It regenerates every result. Expect roughly 30 minutes
-    (an estimate; it depends on the Pi):
+Close unnecessary applications and keep the Pi cool during benchmarking. The benchmark stops if the CPU temperature exceeds 72 °C. `run_all.py` waits automatically if the CPU is too hot between steps.
 
-    $ python3 run_all.py
+## 4. Run the benchmarks
 
-    If you connect to the Pi over SSH, run it inside "screen" so a dropped
-    connection does not stop it:
-        $ sudo apt install -y screen
-        $ screen -S pqc
-        $ python3 run_all.py
-        (detach with Ctrl+A then D;  come back later with:  screen -r pqc)
+Ensure that:
+- The current directory is the project directory.
+- The Python virtual environment is active.
 
-3c. Before the run starts, run_all.py copies your previous results and plots to
-    archive/<date_time>/ and then empties results/ and plots/, so nothing old
-    is mixed in with the new files.
+### 4.1 Run a quick test
 
-3d. When it finishes, look at:
+The quick run uses reduced sample sizes and writes to separate directories. It does not overwrite the full benchmark results.
 
-    results/run_summary.txt     one line per step: OK / SKIPPED / FAILED
-    results/                    ALL results: *.json and *.csv data, latex_tables.tex,
-                                and one text file per step with its full output
-                                (test.txt, benchmark_*.txt, analysis_*.txt, output_*.txt)
-    plots/                      all figures (*.png)
-    logs/                       detailed logs
+```bash
+python3 run_all.py --quick
+```
 
-    A step marked SKIPPED is not an error: it needs the optional extras in
-    PART 4. Everything else is complete without them.
+Check the summary for any `FAILED` entries. Quick-run outputs are written to:
 
-3e. To also include the MQTT experiment in the same command (after setting it up
-    in PART 4A):
+- `results_quick/`
+- `plots_quick/`
+- `logs_quick/`
 
-    $ python3 run_all.py --mqtt-host <IP-address-of-the-PC>
+### 4.2 Run the full benchmark
 
+```bash
+python3 run_all.py
+```
 
-=========================================================
-PART 4 - OPTIONAL EXTRAS
-=========================================================
+The run takes approximately 30 minutes, depending on the hardware.
 
----------------------------------------------------------
-4A. MQTT experiment: Pi (proxy)  <->  PC (broker + simulated HVAC device)
----------------------------------------------------------
-This sends real encrypted commands over a real TLS 1.3 connection. The PC plays
-two roles: the "cloud" (a Mosquitto broker) and the "HVAC device" (a small
-Python script). The Pi and the PC must be on the same network.
+Before starting, `run_all.py` copies existing results and plots to `archive/<date_time>/`, then clears `results/` and `plots/` for the new run.
 
-(1) Find the two IP addresses.
-      On the PC (Windows): open Command Prompt, type  ipconfig  ->  "IPv4 Address"
-      On the Pi:           $ hostname -I
-    Below, <PC-IP> means the PC's address (for example 192.168.2.44).
+For an SSH session, use `screen` to keep the benchmark running if the connection drops:
 
-(2) On the Pi, create the certificates (inside the project folder):
+```bash
+sudo apt install -y screen
+screen -S pqc
+python3 run_all.py
+```
 
-    $ cd mqtt
-    $ bash gen_certs.sh <PC-IP>
-    $ cd ..
+Detach from the session with `Ctrl+A`, then `D`. Reconnect with:
 
-    This creates mqtt/certs/ with ca.crt, server.crt and server.key.
+```bash
+screen -r pqc
+```
 
-(3) Set up the PC (Windows):
-      a. Install Mosquitto from  https://mosquitto.org/download/  (Windows 64-bit).
-      b. Install Python from  https://www.python.org  (tick "Add Python to PATH"),
-         then in Command Prompt:   pip install "paho-mqtt>=2.0"
-      c. Create the folder  C:\mqtt  and copy into it:
-           - the whole mqtt\certs folder from the Pi (for example from PowerShell:
-             scp -r pi@<Pi-IP>:~/pqc_benchmark/mqtt/certs C:\mqtt\ )
-           - mosquitto.conf  and  hvac_device_sim.py  (both are in the project's mqtt folder)
-      d. Allow the port through the firewall. Open Command Prompt AS ADMINISTRATOR:
-         netsh advfirewall firewall add rule name="mosquitto8883" dir=in action=allow protocol=TCP localport=8883
+### 4.3 Review the outputs
 
-(4) Start the "cloud" on the PC (Command Prompt window 1, leave it open):
+After completion, inspect:
 
-    cd C:\mqtt
-    "C:\Program Files\mosquitto\mosquitto.exe" -c mosquitto.conf -v
+| Path | Contents |
+|---|---|
+| `results/run_summary.txt` | Status of each step: `OK`, `SKIPPED`, or `FAILED` |
+| `results/` | JSON and CSV data, `latex_tables.tex`, and per-step text output |
+| `plots/` | Generated PNG figures |
+| `logs/` | Detailed execution logs |
+| `archive/<date_time>/` | Results and plots saved before the latest full run |
 
-(5) Start the "HVAC device" on the PC (a second Command Prompt window, leave it open):
+Per-step text output includes files such as `test.txt`, `benchmark_*.txt`, `analysis_*.txt`, and `output_*.txt`.
 
-    cd C:\mqtt
-    set MQTT_HOST=<PC-IP>
-    set MQTT_CA=certs\ca.crt
-    python hvac_device_sim.py
+A step marked `SKIPPED` requires an optional component described in Section 5. It does not indicate failure of the main benchmark.
 
-    It should print:  device connected: Success
+### 4.4 Include the MQTT experiment
 
-(6) On the Pi, run the experiment:
+After completing the MQTT setup in [Section 5.1](#51-mqtt-experiment), run:
 
-    $ MQTT_HOST=<PC-IP> python3 run.py benchmark mqtt
+```bash
+python3 run_all.py --mqtt-host <PC-IP>
+```
 
-    or as part of the full run:  python3 run_all.py --mqtt-host <PC-IP>
+Replace `<PC-IP>` with the IP address of the computer running the MQTT broker and simulated HVAC device.
 
-    Output: results/mqtt_benchmarks.json and results/benchmark_mqtt.txt.
-    When finished, press Ctrl+C in both PC windows.
+## 5. Optional experiments
 
-(Trouble? "connection refused" = the broker is not running, the IP is wrong, or
-the firewall blocks port 8883; "certificate verify failed" = the certificates
-were made for a different IP: redo step (2) with the right <PC-IP> and copy them
-to the PC again.)
+### 5.1 MQTT: Raspberry Pi proxy and PC broker/device
 
----------------------------------------------------------
-4B. ESP32-S3: run ML-KEM-768 on the board  (on a PC with the board plugged in by USB)
----------------------------------------------------------
-(1) Install the Arduino IDE 2.x. In  Tools > Board > Boards Manager  install
-    "esp32" by Espressif Systems.
-(2) Plug in the ESP32-S3. Open the file  esp32/mlkem_esp32/mlkem_esp32.ino
-    (keep the folder named mlkem_esp32).
-(3) Tools menu:  Board = "ESP32S3 Dev Module",  Port = the board's COM port,
-    USB CDC On Boot = "Enabled".
-(4) Click Upload. When it finishes, open  Tools > Serial Monitor  and set the speed
-    to 115200. Press the board's RST button and wait about 10 seconds: the
-    results print once.
-(5) Copy ALL the text from the Serial Monitor into the file
+This experiment sends encrypted commands over a TLS 1.3 connection. The Raspberry Pi runs the proxy. A second computer runs the Mosquitto broker and the simulated HVAC device. Both computers must be on the same network.
 
-        esp32/measurements/esp32_mlkem_serial.txt
+#### Step 1: Find the IP addresses
 
-    (replace its contents), put the project on the Pi if it is not there already,
-    then run:
+On Windows, run `ipconfig` in Command Prompt and note the `IPv4 Address`.
 
-    $ python3 run.py analysis esp32          (or simply  python3 run_all.py )
+On the Raspberry Pi, run:
 
-    Output: results/esp32_results.json (and the text file results/analysis_esp32.txt).
+```bash
+hostname -I
+```
 
-Notes: the ESP32 numbers cannot be regenerated by run_all.py alone - the board
-must be flashed by hand. The AES-128 / ECDH-P256 timings used in the ESP32 table
-are stored in esp32/measurements/esp32_classical.json (from an earlier mbedTLS run).
+In the commands below, `<PC-IP>` is the IP address of the computer running Mosquitto.
 
----------------------------------------------------------
-4C. ProVerif: formal check of the handshake  (on the Pi)
----------------------------------------------------------
-    $ sudo apt install -y proverif
-    $ python3 run.py analysis proverif
+#### Step 2: Generate certificates on the Raspberry Pi
 
-If apt cannot find the package, download ProVerif from  https://proverif.inria.fr
-and make sure the command "proverif" works in your terminal.
+From the project directory:
 
-Output: results/proverif_output.txt (the full ProVerif output) and
-results/analysis_proverif.txt. The lines starting with "RESULT" are the verdicts
-(true / false for each query in formal/hvac_pqc.pv).
+```bash
+cd mqtt
+bash gen_certs.sh <PC-IP>
+cd ..
+```
 
+This creates `mqtt/certs/` containing `ca.crt`, `server.crt`, and `server.key`.
 
-=========================================================
-PART 5 - RUNNING ONE PIECE ONLY
-=========================================================
-(activate the environment first; the full list is also printed by "python3 run.py")
+#### Step 3: Set up the PC
 
-    $ python3 run.py test
-    $ python3 run.py benchmark operations
-    $ python3 run.py benchmark e2e
-    $ python3 run.py benchmark network
-    $ python3 run.py benchmark stress
-    $ python3 run.py benchmark hybrid
-    $ python3 run.py benchmark gil
-    $ MQTT_HOST=<PC-IP> python3 run.py benchmark mqtt
-    $ taskset -c 3 python3 run.py analysis sidechannel
-    $ python3 run.py analysis esp32
-    $ python3 run.py analysis proverif
-    $ python3 run.py output tables
-    $ python3 run.py output plots
+1. Install [Mosquitto](https://mosquitto.org/download/) for Windows (64-bit).
+2. Install [Python](https://www.python.org/) and enable **Add Python to PATH** during installation.
+3. Install the MQTT Python client:
 
-"output tables" and "output plots" only turn existing results into tables/figures,
-so run the benchmarks first (or run_all.py). Parameters (number of runs,
-RTT values, thread counts...) are all in infra/config.py.
+   ```cmd
+   pip install "paho-mqtt>=2.0"
+   ```
 
+4. Create `C:\mqtt`.
+5. Copy the following files from the project's `mqtt` directory into `C:\mqtt`:
+   - The complete `certs` directory generated in Step 2.
+   - `mosquitto.conf`.
+   - `hvac_device_sim.py`.
 
-=========================================================
-PART 6 - IF SOMETHING GOES WRONG
-=========================================================
-  "error: externally-managed-environment" when running pip
-        -> you skipped the virtual environment. Do Step 4, and always run
-           "source .venv/bin/activate" first.
+   The certificate directory can be copied from the PC using SCP. For example:
 
-  "ModuleNotFoundError: No module named 'oqs'" (or numpy, matplotlib, ...)
-        -> the environment is not active in this terminal:
-           "source .venv/bin/activate", then try again.
+   ```powershell
+   scp -r pi@<Pi-IP>:~/pqc_benchmark/mqtt/certs C:\mqtt\
+   ```
 
-  An error that mentions "liboqs" or a "shared library" when importing oqs
-        -> redo the last two commands of Step 3:
-           "sudo ninja -C ~/liboqs/build install"  then  "sudo ldconfig".
+   Replace `<Pi-IP>` with the Raspberry Pi's IP address.
 
-  "Temperature ... exceeds threshold ... Aborting"
-        -> the Pi is too hot. Let it cool for a few minutes (add a fan/heatsink)
-           and run that step again.
+6. Open Command Prompt as Administrator and allow inbound TCP port 8883:
 
-  A step shows FAILED in the summary
-        -> scroll up to that step's output (or open its text file in results/, or
-           the log in logs/) and read the last lines. Re-run just that step with
-           the command in PART 5.
+   ```cmd
+   netsh advfirewall firewall add rule name="mosquitto8883" dir=in action=allow protocol=TCP localport=8883
+   ```
 
-  The timings differ from the paper
-        -> expected on different hardware; for comparable numbers follow PART 2
-           and keep the Pi idle during the run.
+#### Step 4: Start the Mosquitto broker
 
-  Need to start over?
-        -> your earlier results are never deleted: they are in archive/.
+In the first PC Command Prompt window:
+
+```cmd
+cd C:\mqtt
+"C:\Program Files\mosquitto\mosquitto.exe" -c mosquitto.conf -v
+```
+
+Leave this window running.
+
+#### Step 5: Start the simulated HVAC device
+
+In a second PC Command Prompt window:
+
+```cmd
+cd C:\mqtt
+set MQTT_HOST=<PC-IP>
+set MQTT_CA=certs\ca.crt
+python hvac_device_sim.py
+```
+
+Replace `<PC-IP>` with the PC's IP address. The expected connection message is:
+
+```text
+device connected: Success
+```
+
+Leave this window running.
+
+#### Step 6: Run the MQTT experiment on the Raspberry Pi
+
+From the project directory, with the Python environment active:
+
+```bash
+MQTT_HOST=<PC-IP> python3 run.py benchmark mqtt
+```
+
+Alternatively, include MQTT in the full benchmark run:
+
+```bash
+python3 run_all.py --mqtt-host <PC-IP>
+```
+
+The experiment writes:
+
+- `results/mqtt_benchmarks.json`
+- `results/benchmark_mqtt.txt`
+
+When the experiment finishes, stop the broker and simulated device with `Ctrl+C` in their respective PC windows.
+
+#### MQTT troubleshooting
+
+- **Connection refused:** Confirm that Mosquitto is running, `<PC-IP>` is correct, and inbound TCP port 8883 is allowed through the PC firewall.
+- **Certificate verification failed:** Regenerate the certificates using the correct PC IP address, then copy the new `certs` directory to the PC.
+
+### 5.2 ESP32-S3: ML-KEM-768 measurement
+
+This experiment requires an ESP32-S3 board connected to a computer by USB.
+
+1. Install Arduino IDE 2.x.
+2. In **Tools > Board > Boards Manager**, install **esp32** by Espressif Systems.
+3. Connect the ESP32-S3 board.
+4. Open `esp32/mlkem_esp32/mlkem_esp32.ino`. Keep the sketch folder named `mlkem_esp32`.
+5. In the Arduino IDE, configure:
+   - **Board:** ESP32S3 Dev Module
+   - **Port:** the board's COM port
+   - **USB CDC On Boot:** Enabled
+6. Upload the sketch.
+7. Open **Tools > Serial Monitor** and set the baud rate to `115200`.
+8. Press the board's RST button and wait approximately 10 seconds for the measurements.
+9. Copy all Serial Monitor output into `esp32/measurements/esp32_mlkem_serial.txt`, replacing the file contents.
+10. Copy the updated project to the Raspberry Pi if necessary. From the project directory, run:
+
+```bash
+python3 run.py analysis esp32
+```
+
+The ESP32 analysis also runs as part of:
+
+```bash
+python3 run_all.py
+```
+
+Outputs:
+
+- `results/esp32_results.json`
+- `results/analysis_esp32.txt`
+
+The ESP32 measurements cannot be regenerated by `run_all.py` alone. The board must be flashed and its Serial Monitor output saved manually.
+
+The AES-128 and ECDH-P256 timings in the ESP32 comparison table are stored in `esp32/measurements/esp32_classical.json`. These values are from an earlier mbedTLS run.
+
+### 5.3 ProVerif: formal handshake analysis
+
+On the Raspberry Pi, install ProVerif:
+
+```bash
+sudo apt install -y proverif
+```
+
+Run the analysis from the project directory:
+
+```bash
+python3 run.py analysis proverif
+```
+
+If the package is unavailable through `apt`, download ProVerif from [the official ProVerif website](https://proverif.inria.fr/) and ensure the `proverif` command is available in the terminal.
+
+Outputs:
+
+- `results/proverif_output.txt` (full ProVerif output)
+- `results/analysis_proverif.txt`
+
+Lines beginning with `RESULT` contain the verdict (`true` or `false`) for each query in `formal/hvac_pqc.pv`.
+
+## 6. Run an individual component
+
+Activate the Python environment before running these commands. Run them from the project directory.
+
+| Task | Command |
+|---|---|
+| Integration tests | `python3 run.py test` |
+| Operations benchmark | `python3 run.py benchmark operations` |
+| End-to-end benchmark | `python3 run.py benchmark e2e` |
+| Network benchmark | `python3 run.py benchmark network` |
+| Stress benchmark | `python3 run.py benchmark stress` |
+| Hybrid benchmark | `python3 run.py benchmark hybrid` |
+| GIL benchmark | `python3 run.py benchmark gil` |
+| MQTT benchmark | `MQTT_HOST=<PC-IP> python3 run.py benchmark mqtt` |
+| Side-channel analysis | `taskset -c 3 python3 run.py analysis sidechannel` |
+| ESP32 analysis | `python3 run.py analysis esp32` |
+| ProVerif analysis | `python3 run.py analysis proverif` |
+| Generate tables | `python3 run.py output tables` |
+| Generate plots | `python3 run.py output plots` |
+
+The table and plot commands use existing benchmark results. Run the benchmarks first, or run `python3 run_all.py`.
+
+Benchmark parameters, including run counts, RTT values, and thread counts, are configured in `infra/config.py`.
+
+## 7. Troubleshooting
+
+| Error or symptom | Resolution |
+|---|---|
+| `externally-managed-environment` when installing packages | Create and activate the virtual environment as described in Section 2.4, then install requirements again. |
+| `ModuleNotFoundError` for `oqs`, `numpy`, `matplotlib`, or another package | Activate the environment in the current terminal: `source .venv/bin/activate`. |
+| `liboqs` or shared-library error when importing `oqs` | Reinstall liboqs and refresh the shared-library cache: `sudo ninja -C ~/liboqs/build install` followed by `sudo ldconfig`. |
+| Temperature exceeds the threshold and the benchmark aborts | Allow the Pi to cool. Use a fan or heatsink if necessary, then rerun the failed step. |
+| A step is marked `FAILED` | Inspect that step's output in `results/` and its detailed log in `logs/`. Check the final lines for the error, then rerun the individual step using Section 6. |
+| Benchmark timings differ from the paper | Timing depends on hardware. For comparable measurements, follow Section 3 and keep the Pi idle during the run. |
+
+## 8. Restore or rerun results
+
+A full run archives existing results and plots under `archive/<date_time>/` before creating new output in `results/` and `plots/`.
+
+To rerun the complete benchmark:
+
+```bash
+python3 run_all.py
+```
+
+To rerun only a failed component, use the corresponding command in [Section 6](#6-run-an-individual-component).

@@ -1,7 +1,5 @@
 # Python packages for this project.  Install with:   pip install -r requirements.txt
 #
-# NOT included here: liboqs, the native C library that liboqs-python wraps.
-# It is not a pip package - build it once (HowToRun.txt, Part 1, step 3).
 # Versions used in the paper: liboqs 0.16.0-rc1, liboqs-python 0.16.0.dev0, cryptography 43.0.0.
 # Tested again with: liboqs 0.16.0 + liboqs-python 0.16.0.2.
 
