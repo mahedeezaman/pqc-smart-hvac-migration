@@ -1,6 +1,6 @@
 """
 Individual operation benchmarks — KEM, DSA, ECDH.
-Latency + memory + energy + artifact sizes.
+Latency + memory + artifact sizes.
 """
 
 import os
@@ -122,7 +122,6 @@ class OperationsBenchmark(BaseBenchmark):
 
         for _ in range(WARMUP_RUNS):
             sk = X25519PrivateKey.generate()
-            pk = sk.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
             ck = X25519PrivateKey.generate()
             ck.exchange(sk.public_key())
             sig = signing_key.sign(message)

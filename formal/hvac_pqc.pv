@@ -1,0 +1,85 @@
+(* Symbolic (Dolev-Yao) model of the HVAC PQC proxy handshake, Steps 1-6 + one encrypted command.
+   Ideal primitives: ML-KEM = KEM, ML-DSA = signature, HKDF = random-oracle-like function, AES-GCM = symmetric enc.
+   NOT YET RUN: ProVerif could not be installed where this was written. Run:  proverif hvac_pqc.pv  *)
+
+type skey.    (* ML-KEM secret key *)
+type pkey.    (* ML-KEM public key *)
+type sskey.   (* ML-DSA signing key *)
+type spkey.   (* ML-DSA verification key *)
+type key.     (* symmetric keys / shared secrets *)
+
+free c: channel.
+free secretCmd: bitstring [private].      (* the command an honest app sends under the session key *)
+
+(* ML-KEM *)
+fun kempk(skey): pkey.
+fun kemct(pkey, bitstring): bitstring.    (* ciphertext = f(pk, encapsulation randomness) *)
+fun kemss(pkey, bitstring): key.          (* shared secret = g(pk, randomness) *)
+reduc forall sk: skey, r: bitstring; kemdec(sk, kemct(kempk(sk), r)) = kemss(kempk(sk), r).
+
+(* ML-DSA *)
+fun spk(sskey): spkey.
+fun sign(bitstring, sskey): bitstring.
+reduc forall m: bitstring, k: sskey; checksign(sign(m, k), spk(k)) = m.
+
+(* HKDF-SHA256, salt = client nonce *)
+fun hkdf(key, bitstring): key.
+
+(* AES-256-GCM *)
+fun senc(bitstring, key): bitstring.
+reduc forall m: bitstring, k: key; sdec(senc(m, k), k) = m.
+
+event ClientStart(bitstring).                    (* nonce *)
+event ClientAccept(bitstring, pkey, bitstring).  (* nonce, kem pk, ciphertext *)
+event ProxySign(bitstring, pkey, bitstring).
+event ProxyAccept(bitstring).                    (* proxy finished a session with this client nonce *)
+
+(* Step 1 -> 6, client side. The app only knows the proxy's pinned verification key vkP. *)
+let Client(vkP: spkey) =
+  new n: bitstring;
+  event ClientStart(n);
+  out(c, n);
+  in(c, pk: pkey);
+  new r: bitstring;
+  let ct = kemct(pk, r) in
+  let ss = kemss(pk, r) in
+  out(c, ct);
+  in(c, sg: bitstring);
+  let (=n, =pk, =ct) = checksign(sg, vkP) in
+  event ClientAccept(n, pk, ct);
+  let k = hkdf(ss, n) in
+  out(c, senc(secretCmd, k)).
+
+(* Proxy side: fresh ML-KEM key pair per session, long-term signing key skP *)
+let Proxy(skP: sskey) =
+  in(c, n: bitstring);
+  new ksk: skey;
+  let pk = kempk(ksk) in
+  out(c, pk);
+  in(c, ct: bitstring);
+  let ss = kemdec(ksk, ct) in
+  event ProxySign(n, pk, ct);
+  out(c, sign((n, pk, ct), skP));
+  let k = hkdf(ss, n) in
+  event ProxyAccept(n);
+  in(c, m: bitstring);
+  let cmd = sdec(m, k) in
+  0.
+
+(* 1. Secrecy of the app's command (session-key secrecy as seen by the app) *)
+query attacker(secretCmd).
+(* 2. Per-session forward secrecy w.r.t. the long-term signing key: skP is leaked in phase 1,
+      after the session ran in phase 0. If your ProVerif version rejects the 'phase' suffix, see its manual (phases). *)
+query attacker(secretCmd) phase 1.
+(* 3. Proxy -> app authentication, injective agreement on (nonce, kem pk, ciphertext) *)
+query n: bitstring, pk: pkey, ct: bitstring;
+  inj-event(ClientAccept(n, pk, ct)) ==> inj-event(ProxySign(n, pk, ct)).
+(* 4. App -> proxy authentication. EXPECTED TO FAIL: the protocol never authenticates the app. *)
+query n: bitstring;
+  inj-event(ProxyAccept(n)) ==> inj-event(ClientStart(n)).
+
+process
+  new skP: sskey;
+  let vkP = spk(skP) in
+  out(c, vkP);
+  ( !Client(vkP) | !Proxy(skP) | (phase 1; out(c, skP)) )

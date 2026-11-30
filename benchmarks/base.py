@@ -52,5 +52,4 @@ class BaseBenchmark(ABC):
         })
         self.logger.info(f"Saved: {path}")
         if csv_rows:
-            csv_path = save_json(json_filename.replace(".json", ".csv"), {})
             save_csv(json_filename.replace(".json", ".csv"), csv_rows)

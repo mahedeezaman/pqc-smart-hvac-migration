@@ -1,0 +1,12 @@
+Chip: ESP32-S3  CPU 240 MHz
+sizes: pk=1184 sk=2400 ct=1088 ss=32
+Heap free before: 351468  (largest block 294900)
+keygen: rc=0 peak stack 11068 bytes
+encap : rc=0 peak stack 14224 bytes
+decap : rc=0 peak stack 15260 bytes
+  keygen   mean 7.415 ms over 10 runs
+  encap    mean 8.312 ms over 10 runs
+  decap    mean 9.536 ms over 10 runs
+  shared secrets match: YES
+Heap free after: 316928  | min free heap ever: 282904
+Static RAM (.data/.bss) = see the compiler's 'Global variables use ...' line.

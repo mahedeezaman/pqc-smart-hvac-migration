@@ -1,7 +1,7 @@
 """LaTeX table generation — reads results/, writes latex_tables.tex."""
 
 from infra.logger import get_logger
-from infra.storage import load_json, save_json
+from infra.storage import load_json
 from infra.config import RESULTS_DIR, MEASURED_RUNS, WARMUP_RUNS
 
 logger = get_logger("tables")
@@ -24,19 +24,19 @@ def generate_all_tables() -> str:
     def L(s=""):
         lines.append(s)
 
-    # ── Table 1: Operation Latency + Energy ───────────────────────────────
+    # ── Table 1: Operation Latency ───────────────────────────────
     d = _load("operation_benchmarks.json")
     if d:
         data = d["results"]
-        L("% TABLE 1: Operation Latency and Energy")
+        L("% TABLE 1: Operation Latency")
         L("\\begin{table}[t]\\centering")
-        L(f"\\caption{{Mean operation latency (ms) and estimated energy (mJ) on")
+        L(f"\\caption{{Mean operation latency (ms) on")
         L(f"Raspberry Pi~4B. Values: mean~$\\pm$~std ({MEASURED_RUNS} runs, "
           f"{WARMUP_RUNS} warm-up, CPU at 1800~MHz).}}")
         L("\\label{tab:latency}")
-        L("\\begin{tabular}{llrrrr}")
+        L("\\begin{tabular}{llrrr}")
         L(_hline())
-        L("Config & Op & Mean (ms) & Std & P95 & Energy (mJ) \\\\")
+        L("Config & Op & Mean (ms) & Std & P95 \\\\")
         L(_hline())
         for cfg, ops in data.items():
             cfg_l = cfg.replace("_", "\\_").replace("+", " $+$ ")
@@ -48,7 +48,7 @@ def generate_all_tables() -> str:
                 c = cfg_l if first else ""
                 first = False
                 L(f"{c} & {op} & {v['mean_ms']:.4f} & {v['std_ms']:.4f} & "
-                  f"{v['p95_ms']:.4f} & {v.get('energy_mj','--')} \\\\")
+                  f"{v['p95_ms']:.4f} \\\\")
             L(_hline())
         L("\\end{tabular}\\end{table}")
         L()
@@ -85,9 +85,9 @@ def generate_all_tables() -> str:
           f"round-trip ({MEASURED_RUNS} runs, long-term DSA keypair persists "
           f"across sessions).}}")
         L("\\label{tab:e2e}")
-        L("\\begin{tabular}{llrrrr}")
+        L("\\begin{tabular}{llrrr}")
         L(_hline())
-        L("Config & Phase & Mean (ms) & Std & P95 & Energy (mJ) \\\\")
+        L("Config & Phase & Mean (ms) & Std & P95 \\\\")
         L(_hline())
         for key, label in [("ECDH_baseline", "ECDH baseline"),
                             ("ML-KEM-768_proxy", "ML-KEM-768 proxy")]:
@@ -105,7 +105,7 @@ def generate_all_tables() -> str:
                 c = label if first else ""
                 first = False
                 L(f"{c} & {plabel} & {v['mean_ms']:.4f} & {v['std_ms']:.4f} & "
-                  f"{v['p95_ms']:.4f} & {v.get('energy_mj','--')} \\\\")
+                  f"{v['p95_ms']:.4f} \\\\")
             L(_hline())
         L("\\end{tabular}\\end{table}")
         L()
@@ -119,13 +119,13 @@ def generate_all_tables() -> str:
         L(f"\\caption{{ML-KEM-768 handshake latency under simulated network RTT "
           f"({MEASURED_RUNS} runs each, 4 one-way hops simulated).}}")
         L("\\label{tab:network}")
-        L("\\begin{tabular}{rrrr}")
+        L("\\begin{tabular}{rrr}")
         L(_hline())
-        L("RTT (ms) & Mean (ms) & P95 (ms) & Energy (mJ) \\\\")
+        L("RTT (ms) & Mean (ms) & P95 (ms) \\\\")
         L(_hline())
         for v in data.values():
             L(f"{v['network_rtt_ms']} & {v['mean_ms']:.3f} & "
-              f"{v['p95_ms']:.3f} & {v.get('energy_mj','--')} \\\\")
+              f"{v['p95_ms']:.3f} \\\\")
         L(_hline())
         L("\\end{tabular}\\end{table}")
         L()
@@ -202,45 +202,32 @@ def generate_all_tables() -> str:
             L("\\end{tabular}\\end{table}")
             L()
 
-    # ── Table 6: ESP32 Infeasibility + Classical Timing ──────────────────
+    # ── Table 6: ESP32-S3 measurements ───────────────────────────────────
     d = _load("esp32_results.json")
-    if d:
-        free_kb = d.get("free_heap_bytes", 0) / 1024
-        req_kb  = d.get("mlkem768_required_bytes", 921600) / 1024
-        aes_ms  = d.get("aes128_mean_ms", None)
-        ecdh_ms = d.get("ecdh_keygen_mean_ms", None)
-        L("% TABLE 6: ESP32-S3 Memory Infeasibility and Classical Crypto Timing")
+    if d and d.get("available"):
+        m, c = d["mlkem768"], d.get("classical", {})
+        L("% TABLE 6: ESP32-S3 - measured ML-KEM-768 and classical timing")
         L("\\begin{table}[t]\\centering")
-        L("\\caption{ESP32-S3 memory feasibility for ML-KEM-768 and classical "
-          "cryptography timing. The device successfully runs AES-128 and ECDH "
-          "(classical), but cannot allocate the memory required for ML-KEM-768 "
-          "(post-quantum), empirically confirming the device-side infeasibility "
-          "claim of the proposed architecture.}")
+        L("\\caption{ESP32-S3 measurements. ML-KEM-768 is the PQClean "
+          "\\texttt{ml-kem-768/clean} implementation; stack is the peak stack use of one "
+          "call. The classical timings come from a separate mbedTLS run on the same board.}")
         L("\\label{tab:esp32}")
-        L("\\begin{tabular}{lr}")
+        L("\\begin{tabular}{lrr}")
         L(_hline())
-        L("Metric & Value \\\\")
+        L("Operation & Mean (ms) & Peak stack (KB) \\\\")
         L(_hline())
-        L("\\multicolumn{2}{l}{\\textit{Hardware}} \\\\")
+        for key, label in (("keygen", "ML-KEM-768 key generation"),
+                           ("encap", "ML-KEM-768 encapsulation"),
+                           ("decap", "ML-KEM-768 decapsulation")):
+            L(f"{label} & {m[key]['mean_ms']:.2f} & {m[key]['peak_stack_bytes'] / 1024:.1f} \\\\")
+        if c.get("aes128_mean_ms") is not None:
+            L(f"AES-128 encrypt (mbedTLS) & {c['aes128_mean_ms']:.4f} & -- \\\\")
+        if c.get("ecdh_p256_keygen_mean_ms") is not None:
+            L(f"ECDH-P256 key generation (mbedTLS) & {c['ecdh_p256_keygen_mean_ms']:.2f} & -- \\\\")
         L(_hline())
-        L(f"Platform & {d.get('platform','ESP32-S3')} \\\\")
-        L(f"CPU frequency & {d.get('cpu_mhz','--')}~MHz \\\\")
-        L(f"Total SRAM & {d.get('sram_bytes','--')}~bytes \\\\")
-        L(f"Free heap (runtime) & {d.get('free_heap_bytes','--')}~bytes ({free_kb:.0f}~KB) \\\\")
-        L(_hline())
-        L("\\multicolumn{2}{l}{\\textit{Classical Cryptography (device capable)} } \\\\")
-        L(_hline())
-        if aes_ms:
-            L(f"AES-128 encrypt & {aes_ms:.4f}~ms \\\\")
-        if ecdh_ms:
-            L(f"ECDH-P256 keygen & {ecdh_ms:.4f}~ms \\\\")
-        L(_hline())
-        L("\\multicolumn{2}{l}{\\textit{Post-Quantum Cryptography (device incapable)} } \\\\")
-        L(_hline())
-        L(f"ML-KEM-768 memory required & {d.get('mlkem768_required_bytes',921600)}~bytes ({req_kb:.0f}~KB) \\\\")
-        L(f"malloc(900~KB) result & {'Succeeded' if d.get('malloc_900kb_succeeded') else '\\textbf{FAILED}'} \\\\")
-        L(f"ML-KEM-768 feasible & {'Yes' if d.get('mlkem768_feasible') else '\\textbf{No}'} \\\\")
-        L(_hline())
+        match = "yes" if m["shared_secrets_match"] else "NO"
+        L(f"\\multicolumn{{3}}{{l}}{{{m['chip']}, {m['cpu_mhz']}~MHz; free heap before the test: "
+          f"{m['heap_free_before_bytes'] / 1024:.0f}~KB; shared secrets match: {match}.}} \\\\")
         L("\\end{tabular}\\end{table}")
         L()
 
@@ -258,22 +245,27 @@ def generate_all_tables() -> str:
             L("\\caption{ML-KEM-768 proxy performance under concurrent load "
               "(Raspberry Pi~4B).}")
             L("\\label{tab:stress}")
-            L("\\begin{tabular}{rrrrr}")
+            L("\\begin{tabular}{rrrrrr}")
             L(_hline())
-            L("Threads & Success (\\%) & Mean lat. (ms) & Max lat. (ms) & Sessions/s \\\\")
+            L("Threads & OK/Failed & Mean (ms) & P95 (ms) & Max (ms) & Sessions/s ($\\pm$ std) \\\\")
             L(_hline())
             for v in concurrent.values():
-                L(f"{v['threads']} & {v['success_rate_pct']} & "
-                  f"{v['mean_latency_ms']:.2f} & {v['max_latency_ms']:.2f} & "
-                  f"{v['throughput_per_sec']:.1f} \\\\")
+                # tolerant of both the old and the new stress-result format
+                ok  = v.get('successful', '--'); bad = v.get('failed', '--')
+                p95 = f"{v['p95_latency_ms']:.2f}" if 'p95_latency_ms' in v else '--'
+                std = f" $\\pm$ {v['throughput_std']:.1f}" if 'throughput_std' in v else ''
+                L(f"{v['threads']} & {ok}/{bad} & "
+                  f"{v['mean_latency_ms']:.2f} & {p95} & {v['max_latency_ms']:.2f} & "
+                  f"{v['throughput_per_sec']:.1f}{std} \\\\")
             L(_hline())
             if throughput:
                 mem = throughput.get("memory", {})
-                L(f"\\multicolumn{{5}}{{l}}{{Sequential throughput: "
+                L(f"\\multicolumn{{6}}{{l}}{{Sequential throughput: "
                   f"{throughput.get('sessions_per_second','--')} sessions/s over "
-                  f"{throughput.get('sessions','--')} sessions. "
-                  f"Memory growth: {mem.get('growth_kb','--')}~KB "
-                  f"({'leak detected' if mem.get('leak_detected') else 'no leak'}).}} \\\\")
+                  f"{throughput.get('sessions','--')} sessions "
+                  f"({throughput.get('wall_time_s','--')}~s). "
+                  f"Process memory growth: {mem.get('growth_kb','--')}~KB "
+                  f"({'above the 5~MB threshold' if mem.get('leak_detected') else 'no substantial growth observed'}).}} \\\\")
             L("\\end{tabular}\\end{table}")
             L()
 
@@ -282,7 +274,7 @@ def generate_all_tables() -> str:
             L("\\begin{table}[t]\\centering")
             L("\\caption{Extrapolated ML-KEM-768 proxy throughput for deployment "
               "scenarios. Based on measured Pi~4B performance, assuming linear "
-              "per-core scaling.}")
+              "per-core scaling. Theoretical values, not measured.}")
             L("\\label{tab:extrapolation}")
             L("\\begin{tabular}{lr}")
             L(_hline())
@@ -297,6 +289,86 @@ def generate_all_tables() -> str:
               "depends on network I/O and load balancing.} \\\\")
             L("\\end{tabular}\\end{table}")
             L()
+
+    # ── Hybrid handshake ─────────────────────────────────────────────────
+    d = _load("hybrid_benchmarks.json")
+    if d:
+        r = d["results"]
+        L("% TABLE: Hybrid X25519 + ML-KEM-768 handshake")
+        L("\\begin{table}[t]\\centering")
+        L("\\caption{Handshake latency (Steps 1--6) and handshake bytes: classical, post-quantum "
+          "and hybrid configurations (Raspberry Pi~4B).}")
+        L("\\label{tab:hybrid}")
+        L("\\begin{tabular}{lrrrr}")
+        L(_hline())
+        L("Configuration & Mean (ms) & Std (ms) & P95 (ms) & Bytes \\\\")
+        L(_hline())
+        for label, key, bkey in (
+                ("X25519 + Ed25519", "x25519_ed25519", "x25519_ed25519_bytes"),
+                ("ML-KEM-768 + ML-DSA-65", "mlkem768_mldsa65", "mlkem768_mldsa65_bytes"),
+                ("Hybrid X25519 + ML-KEM-768 + ML-DSA-65",
+                 "hybrid_x25519_mlkem768_mldsa65", "hybrid_bytes")):
+            st = r[key]
+            L(f"{label} & {st['mean_ms']:.3f} & {st['std_ms']:.3f} & {st['p95_ms']:.3f} & "
+              f"{r['handshake_bytes'][bkey]} \\\\")
+        L(_hline())
+        km = r["hybrid_key_match"]
+        L(f"\\multicolumn{{5}}{{l}}{{Hybrid session keys matched at both ends in "
+          f"{km['matching']}/{km['total']} runs.}} \\\\")
+        L("\\end{tabular}\\end{table}")
+        L()
+
+    # ── Proxy <-> MQTT broker over TLS 1.3 ───────────────────────────────
+    d = _load("mqtt_benchmarks.json")
+    if d:
+        r = d["results"]
+        pr, nc = r["persistent"], r["new_connection_per_trial"]
+        L("% TABLE: Proxy <-> TLS 1.3 MQTT broker")
+        L("\\begin{table}[t]\\centering")
+        L("\\caption{Command/response round trip between the proxy and a TLS~1.3 MQTT "
+          "broker with a simulated HVAC device.}")
+        L("\\label{tab:mqtt}")
+        L("\\begin{tabular}{lrrr}")
+        L(_hline())
+        L("Measurement & Mean (ms) & Std (ms) & P95 (ms) \\\\")
+        L(_hline())
+        for label, st in (("Command round trip (persistent connection)", pr["total_rtt"]),
+                          ("\\quad of which proxy AES-GCM processing", pr["proxy_crypto"]),
+                          ("\\quad of which network and broker", pr["network_and_broker"]),
+                          ("Connection setup (TCP + TLS~1.3 + MQTT)", nc["connect_tls_subscribe"]),
+                          ("First command after new connection", nc["first_command_rtt"])):
+            L(f"{label} & {st['mean_ms']:.3f} & {st['std_ms']:.3f} & {st['p95_ms']:.3f} \\\\")
+        L(_hline())
+        L(f"\\multicolumn{{4}}{{l}}{{Negotiated {r['tls_version_negotiated']}; "
+          f"{pr['responses_received']}/{pr['commands_sent']} commands answered, "
+          f"{pr['timeouts']} timeouts.}} \\\\")
+        L("\\end{tabular}\\end{table}")
+        L()
+
+    # ── GIL check ────────────────────────────────────────────────────────
+    d = _load("gil_check.json")
+    if d:
+        r = d["results"]
+        T = r["threads"]
+        L("% TABLE: GIL check")
+        L("\\begin{table}[t]\\centering")
+        L(f"\\caption{{Same total work in 1 thread versus {T} threads. A speed-up near {T} "
+          f"means the GIL is released during the native call.}}")
+        L("\\label{tab:gil}")
+        L("\\begin{tabular}{lrrr}")
+        L(_hline())
+        L(f"Operation & 1 thread (s) & {T} threads (s) & Speed-up \\\\")
+        L(_hline())
+        for label, key in (("ML-KEM-768 decapsulation", "ml_kem_768_decap"),
+                           ("ML-DSA-65 signing", "ml_dsa_65_sign"),
+                           ("Pure-Python control", "pure_python_control")):
+            v = r[key]
+            L(f"{label} & {v['t_1thread_s']:.3f} & {v[f't_{T}threads_s']:.3f} & "
+              f"{v['speedup']:.2f} \\\\")
+        L(_hline())
+        L(f"\\multicolumn{{4}}{{l}}{{{r['cpu_count']} CPU cores available.}} \\\\")
+        L("\\end{tabular}\\end{table}")
+        L()
 
     out = "\n".join(lines)
     out_path = RESULTS_DIR / "latex_tables.tex"

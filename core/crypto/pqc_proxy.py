@@ -9,7 +9,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.hashes import SHA256
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from cryptography.hazmat.backends import default_backend
-from core.metrics.timer import now_ns, ns_to_ms
+from core.metrics.timer import now_ns
 from infra.config import HKDF_INFO, NONCE_SIZE, PRIMARY_KEM, PRIMARY_SIG
 
 

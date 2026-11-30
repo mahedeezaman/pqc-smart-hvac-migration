@@ -6,14 +6,13 @@ Answers: how many simultaneous HVAC devices can the proxy handle?
 
 import time
 import threading
-import gc
 from benchmarks.base import BaseBenchmark
 from core.crypto.pqc_proxy import PQCProxy, MobileAppSimulator
 from core.stats import compute_stats
 from core.metrics.timer import now_ns
 from core.metrics.memory import get_memory_kb
 from infra.config import (STRESS_THREAD_COUNTS, STRESS_SESSIONS_TOTAL,
-                           STRESS_CONCURRENT)
+                           STRESS_SESSIONS_PER_WORKER, STRESS_REPEATS)
 
 
 class StressBenchmark(BaseBenchmark):
@@ -78,66 +77,69 @@ class StressBenchmark(BaseBenchmark):
         }
 
     # ── Test 2: Concurrent sessions ───────────────────────────────────────────
-    def _test_concurrent(self, n_threads: int) -> dict:
-        self.logger.info(f"Concurrent test: {n_threads} simultaneous sessions")
-
-        # One proxy per thread — correct production model.
-        # Each client connection gets its own handler in real deployment.
-        # Long-term DSA keypair is generated once and shared (read-only).
-        shared_proxy    = PQCProxy()
-        shared_dsa_pub  = shared_proxy.dsa_public_key
-        shared_dsa_priv = shared_proxy.dsa_private_key
-
-        results = [None] * n_threads
-        errors  = [None] * n_threads
+    def _concurrent_once(self, n_threads: int, k: int) -> dict:
+        """One repeat: n_threads workers x k sessions each. Workers are created
+        and warmed up BEFORE the clock starts; a Barrier releases them together,
+        so thread creation is excluded from the throughput measurement."""
+        shared = PQCProxy()                       # long-term DSA keypair (read-only)
+        barrier = threading.Barrier(n_threads + 1)
+        lat  = [[] for _ in range(n_threads)]
+        errs = [[] for _ in range(n_threads)]
 
         def worker(idx):
+            proxy = PQCProxy.__new__(PQCProxy)    # own per-session state, shared DSA key
+            proxy.kem_alg, proxy.sig_alg = shared.kem_alg, shared.sig_alg
+            proxy.dsa_public_key, proxy.dsa_private_key = shared.dsa_public_key, shared.dsa_private_key
+            proxy.session_key = None
+            proxy.session_nonce_registry = set()
             try:
-                # Each thread gets its own proxy instance with shared DSA keypair
-                thread_proxy = PQCProxy.__new__(PQCProxy)
-                thread_proxy.kem_alg            = shared_proxy.kem_alg
-                thread_proxy.sig_alg            = shared_proxy.sig_alg
-                thread_proxy.dsa_public_key     = shared_dsa_pub
-                thread_proxy.dsa_private_key    = shared_dsa_priv
-                thread_proxy.session_key        = None
-                thread_proxy.session_nonce_registry = set()
-                results[idx] = self._run_single_session(thread_proxy)
+                self._run_single_session(proxy)   # warm-up, not counted
             except Exception as e:
-                errors[idx] = str(e)
+                errs[idx].append("warmup: " + repr(e))
+            barrier.wait()
+            for _ in range(k):
+                try:
+                    lat[idx].append(self._run_single_session(proxy))
+                except Exception as e:
+                    errs[idx].append(repr(e))
 
-        threads = [threading.Thread(target=worker, args=(i,))
-                   for i in range(n_threads)]
-
-        t0 = time.time()
+        threads = [threading.Thread(target=worker, args=(i,)) for i in range(n_threads)]
         for t in threads:
             t.start()
+        barrier.wait()                            # all workers ready -> go
+        t0 = time.perf_counter()
         for t in threads:
             t.join()
-        wall_ms = (time.time() - t0) * 1000.0
+        wall_s = time.perf_counter() - t0
+        flat = [x for l in lat for x in l]
+        return {"lat": flat, "failed": sum(len(e) for e in errs),
+                "errors": [x for e in errs for x in e][:5], "wall_s": wall_s}
 
-        successful  = [r for r in results if r is not None]
-        failed      = [e for e in errors  if e is not None]
-        success_pct = len(successful) / n_threads * 100
-
-        if successful:
-            import statistics as st
-            mean_ms = round(st.mean(successful), 3)
-            max_ms  = round(max(successful), 3)
-        else:
-            mean_ms = max_ms = 0.0
-
-        throughput = len(successful) / (wall_ms / 1000.0) if wall_ms > 0 else 0
-
+    def _test_concurrent(self, n_threads: int) -> dict:
+        import statistics as st
+        k = STRESS_SESSIONS_PER_WORKER
+        self.logger.info(f"Concurrent test: {n_threads} threads x {k} sessions x {STRESS_REPEATS} repeats")
+        runs = [self._concurrent_once(n_threads, k) for _ in range(STRESS_REPEATS)]
+        tps  = [len(r["lat"]) / r["wall_s"] for r in runs]
+        pooled = sorted(x for r in runs for x in r["lat"])
+        attempted = n_threads * k * STRESS_REPEATS
+        successful = len(pooled)
+        failed = sum(r["failed"] for r in runs)
         return {
-            "threads"           : n_threads,
-            "successful"        : len(successful),
-            "failed"            : len(failed),
-            "success_rate_pct"  : round(success_pct, 1),
-            "mean_latency_ms"   : mean_ms,
-            "max_latency_ms"    : max_ms,
-            "wall_time_ms"      : round(wall_ms, 1),
-            "throughput_per_sec": round(throughput, 1),
-            "errors"            : failed[:5],  # first 5 errors only
+            "threads"            : n_threads,
+            "sessions_per_worker": k,
+            "repeats"            : STRESS_REPEATS,
+            "attempted"          : attempted,
+            "successful"         : successful,
+            "failed"             : failed,
+            "success_rate_pct"   : round(successful / attempted * 100, 1),
+            "mean_latency_ms"    : round(st.mean(pooled), 3) if pooled else 0.0,
+            "p95_latency_ms"     : round(pooled[int(0.95 * len(pooled))], 3) if pooled else 0.0,
+            "max_latency_ms"     : round(pooled[-1], 3) if pooled else 0.0,
+            "throughput_per_sec" : round(st.mean(tps), 1),
+            "throughput_std"     : round(st.stdev(tps), 1) if len(tps) > 1 else 0.0,
+            "throughput_runs"    : [round(x, 1) for x in tps],
+            "errors"             : [e for r in runs for e in r["errors"]][:5],
         }
 
     # ── Test 3: Extrapolation ─────────────────────────────────────────────────
@@ -146,7 +148,9 @@ class StressBenchmark(BaseBenchmark):
         Given measured sessions/second on Pi 4B (4 cores),
         extrapolate to cloud deployment scenarios.
         """
-        sps_single_core = throughput_result["sessions_per_second"] / 4
+        # The sequential test runs ONE Python thread, so its rate is the per-core
+        # rate; N cores is then N times that (theoretical, linear scaling).
+        sps_single_core = throughput_result["sessions_per_second"]
         return {
             "pi4b_single_core_sps"     : round(sps_single_core, 1),
             "pi4b_all_cores_sps"       : round(sps_single_core * 4, 1),

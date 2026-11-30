@@ -1,0 +1,7 @@
+.venv/
+__pycache__/
+*.pyc
+results_quick/
+plots_quick/
+logs_quick/
+mqtt/certs/

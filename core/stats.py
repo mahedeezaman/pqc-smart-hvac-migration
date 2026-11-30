@@ -2,7 +2,6 @@
 
 import statistics
 from core.metrics.timer import ns_to_ms
-from core.metrics.energy import estimate_energy_mj
 
 
 def compute_stats(samples_ns: list) -> dict:
@@ -17,5 +16,4 @@ def compute_stats(samples_ns: list) -> dict:
         "max_ms"    : round(max(samples_ms), 4),
         "p95_ms"    : round(sorted_ms[int(0.95 * n)], 4),
         "n_samples" : n,
-        "energy_mj" : estimate_energy_mj(mean_ms),
     }

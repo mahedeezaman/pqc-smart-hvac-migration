@@ -6,7 +6,7 @@ import numpy as np
 from infra.logger import get_logger
 from infra.storage import load_json
 from infra.config import (PLOTS_DIR, PLOT_COLORS, PLOT_DPI, STRESS_SESSIONS_TOTAL,
-                           MEASURED_RUNS, CPU_POWER_W, CPU_FREQ_REF_MHZ)
+                           MEASURED_RUNS)
 
 logger = get_logger("plots")
 
@@ -45,31 +45,6 @@ def plot_latency_comparison():
     ax.set_title(f"PQC vs Classical Operation Latency \u2014 Raspberry Pi 4B ({MEASURED_RUNS} runs)")
     ax.set_xticks(x); ax.set_xticklabels(norm_lbl); ax.legend()
     plt.tight_layout(); _save("latency_comparison.png")
-
-
-def plot_energy_comparison():
-    data    = load_json("operation_benchmarks.json")["results"]
-    configs = list(data.keys())
-    ops     = ["keygen", "encap", "decap", "sign", "verify"]
-    labels  = ["KeyGen", "Encap/Exch", "Decap", "Sign", "Verify"]
-    x       = np.arange(len(ops))
-    width   = 0.2
-    fig, ax = plt.subplots(figsize=(11, 5))
-    for i, (cfg, color) in enumerate(zip(configs, PLOT_COLORS)):
-        energies = []
-        for op in ops:
-            actual = "exchange" if op == "encap" and "exchange" in data[cfg] else op
-            energies.append(data[cfg].get(actual, {}).get("energy_mj", 0))
-        offset = (i - len(configs) / 2 + 0.5) * width
-        ax.bar(x + offset, energies, width, label=cfg.split("+")[0],
-               color=color, alpha=0.85)
-    ax.set_xlabel("Operation"); ax.set_ylabel("Estimated Energy (mJ)")
-    # CPU_POWER_W/CPU_FREQ_REF_MHZ pulled from config so this label can never
-    # drift out of sync with the actual energy model again.
-    ax.set_title(f"Estimated Energy per Operation \u2014 Raspberry Pi 4B\n"
-                 f"(Cortex-A72 {CPU_POWER_W}W model @ {CPU_FREQ_REF_MHZ}MHz)")
-    ax.set_xticks(x); ax.set_xticklabels(labels); ax.legend()
-    plt.tight_layout(); _save("energy_comparison.png")
 
 
 def plot_handshake_comparison():
@@ -163,25 +138,27 @@ def plot_sidechannel_timing():
 def plot_esp32_memory():
     try:
         esp = load_json("esp32_results.json")
-        free_kb = esp.get("free_heap_bytes", 0) / 1024
     except FileNotFoundError:
-        logger.warning("esp32_results.json not found \u2014 skipping esp32_memory.png")
+        logger.warning("esp32_results.json not found - skipping esp32_memory.png")
         return
-    requirements = {"ML-KEM-512": 614, "ML-KEM-768": 900, "ML-KEM-1024": 1200}
+    if not esp.get("available"):
+        logger.warning("ESP32 measurements not available - skipping esp32_memory.png")
+        return
+    m = esp["mlkem768"]
+    free_kb = m["heap_free_before_bytes"] / 1024
+    names = ["Key generation", "Encapsulation", "Decapsulation"]
+    values = [m[op]["peak_stack_bytes"] / 1024 for op in ("keygen", "encap", "decap")]
     fig, ax = plt.subplots(figsize=(8, 5))
-    ax.axhline(y=free_kb, color=PLOT_COLORS[0], linewidth=2.5,
-               linestyle="--", label=f"ESP32-S3 free heap ({free_kb:.0f} KB)")
-    names  = list(requirements.keys())
-    values = [requirements[n] for n in names]
-    bars   = ax.bar(names, values, color=[PLOT_COLORS[1], PLOT_COLORS[2], PLOT_COLORS[3]],
-                    alpha=0.85, label="ML-KEM working memory required")
+    ax.axhline(y=free_kb, color=PLOT_COLORS[0], linewidth=2.5, linestyle="--",
+               label=f"ESP32-S3 free heap before test ({free_kb:.0f} KB)")
+    bars = ax.bar(names, values, color=PLOT_COLORS[1:4], alpha=0.85,
+                  label="ML-KEM-768 measured peak stack")
     for bar, v in zip(bars, values):
-        ax.text(bar.get_x() + bar.get_width()/2, bar.get_height() + 10,
-                f"{v} KB", ha="center", va="bottom", fontsize=10, fontweight="bold")
+        ax.text(bar.get_x() + bar.get_width() / 2, bar.get_height() + 4,
+                f"{v:.1f} KB", ha="center", va="bottom", fontsize=10, fontweight="bold")
     ax.set_ylabel("Memory (KB)")
-    ax.set_title("ESP32-S3 Available SRAM vs ML-KEM Memory Requirements\n"
-                 "Empirical proof of device-side infeasibility")
-    ax.legend(); ax.set_ylim(0, max(values) * 1.2)
+    ax.set_title("ESP32-S3: measured ML-KEM-768 peak stack vs. free heap")
+    ax.legend(); ax.set_ylim(0, free_kb * 1.15)
     plt.tight_layout(); _save("esp32_memory.png")
 
 
@@ -216,7 +193,7 @@ def plot_stress_throughput():
         ax.set_ylabel("Process Memory (KB)")
         ax.set_title(f"Memory Usage: {STRESS_SESSIONS_TOTAL} Sequential Sessions\n"
                      f"Growth: {mem['growth_kb']:.1f} KB "
-                     f"({'leak detected' if mem['leak_detected'] else 'no leak'})")
+                     f"({'above 5 MB threshold' if mem['leak_detected'] else 'no substantial growth observed'})")
         plt.tight_layout(); _save("stress_memory.png")
 
 
@@ -241,14 +218,13 @@ def plot_extrapolation():
                 f"{v:.0f}", ha="center", va="bottom", fontsize=10, fontweight="bold")
     ax.set_ylabel("Sessions / Second")
     ax.set_title("ML-KEM-768 Proxy Throughput Extrapolation\n"
-                 "(measured on Pi 4B, extrapolated to cloud)")
+                 "(theoretical: linear per-core scaling of the measured Pi 4B rate)")
     plt.tight_layout(); _save("stress_extrapolation.png")
 
 
 def generate_all_plots():
     logger.info("Generating all plots...")
     plot_latency_comparison()
-    plot_energy_comparison()
     plot_handshake_comparison()
     plot_network_impact()
     plot_sidechannel_timing()

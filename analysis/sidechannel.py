@@ -1,9 +1,11 @@
 """
-Side-channel analysis — final structure: 5 tests, each with a defensible basis.
- the methodology used in real published PQC benchmarking
-   work (e.g., arXiv:2605.17061).
+Side-channel and security-validation tests on the PQC proxy (timing only):
+  1. Memory forensics   - session-key buffer is zeroed in place after end_session()
+  2. MITM simulation    - ML-DSA-65 blocks a substituted ML-KEM public key
+  3. Nonce collision    - 96-bit GCM nonces do not collide
+  4. Timing CV%          - descriptive comparison against an AES-256-GCM baseline
+  5. TVLA fixed-vs-random - Welch's t-test on ML-KEM-768 decapsulation timing
 """
-
 import os
 import gc
 import ctypes
@@ -159,14 +161,14 @@ def _measure_cv(timings_ms: list) -> float:
 
 def test_timing_baseline_relative(n: int = SC_VARIANT_SAMPLES) -> dict:
     """
-    Measures timing CV%% for the ARCHITECTURE's actual decapsulate() path
+    Measures timing CV% for the ARCHITECTURE's actual decapsulate() path
     (PQCProxy.decapsulate — ML-KEM decap + ML-DSA sign + HKDF derive, not
     raw liboqs decap_secret() alone) against AES-256-GCM as a same-run
     constant-time baseline (also part of this architecture — the cipher
     PQCProxy uses post-handshake). This tests what actually ships, not
     the underlying library in isolation.
     """
-    logger.info(f"TEST 4: Timing CV%% relative to AES-256-GCM baseline — "
+    logger.info(f"TEST 4: Timing CV% relative to AES-256-GCM baseline — "
                 f"{n} samples, architecture path (PQCProxy.decapsulate)")
 
     aes_key = os.urandom(32)
@@ -206,14 +208,13 @@ def test_timing_baseline_relative(n: int = SC_VARIANT_SAMPLES) -> dict:
                 f"({decap_cv-aes_cv:+.2f}pp vs baseline)")
 
     return {
-        "test": "Timing CV%% Relative to AES-256-GCM Baseline (Architecture Path)",
+        "test": "Timing CV% Relative to AES-256-GCM Baseline (Architecture Path)",
         "methodology": (
             "Measures PQCProxy.decapsulate() — the actual architecture operation "
             "(ML-KEM decapsulation + ML-DSA signing + HKDF derivation), not raw "
             "liboqs decap_secret() alone — against AES-256-GCM (also part of this "
             "architecture) as a same-run, same-hardware constant-time noise-floor "
-            "reference, per the approach used in published PQC benchmarking work "
-            "(e.g. arXiv:2605.17061)."
+            "reference."
         ),
         "n_per_operation": n,
         "aes_gcm_baseline": {"mean_ms": aes_mean, "cv_pct": aes_cv},
@@ -223,7 +224,7 @@ def test_timing_baseline_relative(n: int = SC_VARIANT_SAMPLES) -> dict:
             "cv_relative_to_baseline_pp": round(decap_cv - aes_cv, 2),
         },
         "interpretation": (
-            "CV%% is reported relative to this environment's own measured noise "
+            "CV% is reported relative to this environment's own measured noise "
             "floor (AES-256-GCM), and measured on the full architecture decapsulation "
             "path, not the underlying library in isolation. See TEST 5 (TVLA) for the "
             "rigorous leakage assessment on this same path."
@@ -231,82 +232,87 @@ def test_timing_baseline_relative(n: int = SC_VARIANT_SAMPLES) -> dict:
     }
 
 
-def _make_proxy_and_ciphertext():
-    """Builds one full session up through Step 3 (client encapsulation),
-    returning a ready-to-decapsulate proxy and ciphertext — used to feed
-    PQCProxy.decapsulate() calls for the TVLA test below."""
-    proxy  = PQCProxy()
-    client = MobileAppSimulator(proxy.dsa_public_key)
-    nonce  = client.initiate_session()
-    hs     = proxy.run_handshake(nonce)
-    pub    = hs["kem_public_key"]
-    client._kem_public_key_received = pub
-    ct, _, _ = client.encapsulate(pub)
-    return proxy, ct
+def _welch_t(a, b):
+    ma, mb = statistics.mean(a), statistics.mean(b)
+    va, vb = statistics.variance(a), statistics.variance(b)
+    den = ((va / len(a)) + (vb / len(b))) ** 0.5
+    return ((ma - mb) / den if den > 0 else 0.0), ma, mb
 
 
 def test_tvla_fixed_random(n_per_group: int = SC_TVLA_SAMPLES) -> dict:
     """
-    TEST 5: TVLA fixed-vs-random timing leakage assessment, on the
-    ARCHITECTURE's actual decapsulate() path — PQCProxy.decapsulate(),
-    which does ML-KEM decap + ML-DSA sign + HKDF derive — not raw liboqs
-    decap_secret() alone. Methodology: Goodwill, Jun, Jaffe & Rohatgi
-    (2011), NIST Non-Invasive Attack Testing Workshop. Pre-generates ALL
-    random-group proxy/ciphertext pairs BEFORE timing starts, so no
-    object-construction work happens near either group's timed call.
+    TEST 5: fixed-vs-random TVLA on ML-KEM-768 decapsulation.
+    Design:
+      * ONE ML-KEM keypair for both groups.
+      * Fixed group  : the same valid ciphertext, every time.
+      * Random group : a fresh valid ciphertext (encapsulated to the same public
+                       key), all generated BEFORE timing starts.
+      * Timed region : ONLY kem.decap_secret(ct)  (no signing, no HKDF).
+      * Groups are interleaved in a random (seeded) order; GC disabled while timing.
+      * Each ciphertext is read once (ct[::64] touches every cache line) BEFORE its timer
+        starts, so memory-cache effects are identical for both groups. Without this, the
+        100,000 scattered random ciphertexts are slightly slower to load than the single
+        fixed one, which looks like a timing difference but is not secret-dependent.
+    Run pinned to one core:  taskset -c 3 python3 run.py analysis sidechannel
     """
-    logger.info(f"TEST 5: TVLA fixed-vs-random (architecture path, pre-generated) "
-                f"— {n_per_group} samples per group")
+    import random
+    logger.info(f"TEST 5: TVLA fixed-vs-random, one keypair, decap_secret only "
+                f"- {n_per_group} samples per group")
+    kem = oqs.KeyEncapsulation(PRIMARY_KEM)
+    pub = kem.generate_keypair()
+    with oqs.KeyEncapsulation(PRIMARY_KEM) as enc:
+        ct_fixed, _ = enc.encap_secret(pub)
+        random_cts = [enc.encap_secret(pub)[0] for _ in range(n_per_group)]
 
-    # Fixed group: one proxy/ciphertext pair, reused every iteration.
-    proxy_fixed, ct_fixed = _make_proxy_and_ciphertext()
+    labels = [0] * n_per_group + [1] * n_per_group
+    random.Random(12345).shuffle(labels)
+    fixed, rand = [], []
+    ri = 0
+    for _ in range(2000):                      # warm-up, discarded
+        kem.decap_secret(ct_fixed)
+    gc.collect(); gc.disable()
+    try:
+        for lab in labels:
+            if lab == 0:
+                ct_fixed[::64]                   # read every cache line first (see docstring)
+                t0 = now_ns(); kem.decap_secret(ct_fixed); fixed.append(now_ns() - t0)
+            else:
+                ct = random_cts[ri]; ri += 1
+                ct[::64]
+                t0 = now_ns(); kem.decap_secret(ct); rand.append(now_ns() - t0)
+    finally:
+        gc.enable()
 
-    # Random group: pre-generate ALL pairs before timing starts.
-    random_pairs = [_make_proxy_and_ciphertext() for _ in range(n_per_group)]
-
-    fixed_timings, random_timings = [], []
-    for i in range(n_per_group * 2):
-        if i % 2 == 0:
-            t0 = now_ns()
-            proxy_fixed.decapsulate(ct_fixed)
-            fixed_timings.append(ns_to_ms(now_ns() - t0))
-        else:
-            proxy_r, ct_r = random_pairs[i // 2]
-            t0 = now_ns()
-            proxy_r.decapsulate(ct_r)
-            random_timings.append(ns_to_ms(now_ns() - t0))
-        if (i + 1) % 5000 == 0:
-            logger.info(f"  {i+1}/{n_per_group * 2}")
-
-    mean_f, mean_r = statistics.mean(fixed_timings), statistics.mean(random_timings)
-    var_f, var_r   = statistics.variance(fixed_timings), statistics.variance(random_timings)
-    n_f, n_r       = len(fixed_timings), len(random_timings)
-    denom = ((var_f / n_f) + (var_r / n_r)) ** 0.5
-    t_stat = (mean_f - mean_r) / denom if denom > 0 else 0.0
-
+    t_raw, mf, mr = _welch_t(fixed, rand)
+    # Supplementary: crop the slowest 1% of the pooled samples (OS-noise outliers).
+    cut = sorted(fixed + rand)[int(0.99 * (len(fixed) + len(rand)))]
+    t_crop, _, _ = _welch_t([x for x in fixed if x <= cut], [x for x in rand if x <= cut])
     threshold = 4.5
-    passed = abs(t_stat) <= threshold
-
-    logger.info(f"  t-statistic = {t_stat:.3f} | {'PASS' if passed else 'LEAK DETECTED'}")
+    passed = abs(t_raw) <= threshold
+    try:
+        cpus = sorted(os.sched_getaffinity(0))
+    except Exception:
+        cpus = None
+    logger.info(f"  t(raw) = {t_raw:.3f} | t(cropped p99) = {t_crop:.3f} | "
+                f"{'PASS' if passed else 'EXCEEDS THRESHOLD'}")
     return {
-        "test": "TVLA Fixed-vs-Random (PQCProxy.decapsulate Architecture Path, Pre-generated)",
+        "test": "TVLA Fixed-vs-Random (ML-KEM-768 decap_secret, single keypair)",
         "method": "Welch's t-test, Goodwill et al. 2011",
-        "channel": "timing only — not power/EM",
-        "n_fixed": n_f, "n_random": n_r,
-        "t_statistic": round(t_stat, 4), "threshold": threshold,
-        "passed": passed,
-        "fixed_mean_ms": round(mean_f, 4), "random_mean_ms": round(mean_r, 4),
+        "channel": "timing only - not power/EM",
+        "n_fixed": len(fixed), "n_random": len(rand),
+        "t_statistic": round(t_raw, 4), "t_statistic_cropped_p99": round(t_crop, 4),
+        "threshold": threshold, "passed": passed,
+        "fixed_mean_ms": round(ns_to_ms(mf), 4), "random_mean_ms": round(ns_to_ms(mr), 4),
+        "fixed_median_ms": round(ns_to_ms(statistics.median(fixed)), 4),
+        "random_median_ms": round(ns_to_ms(statistics.median(rand)), 4),
+        "cpu_affinity": cpus,
         "interpretation": (
-            f"|t|={abs(t_stat):.3f} <= {threshold} — no timing leakage detected."
+            f"|t|={abs(t_raw):.3f} <= {threshold}: no timing difference detected between "
+            "fixed and random ciphertexts under these conditions."
             if passed else
-            f"|t|={abs(t_stat):.3f} > {threshold} — statistically distinguishable "
-            "timing between fixed and random inputs, reproducible across repeated "
-            "independent runs. Likely attributable to cache/memory locality "
-            "differences between a reused object and freshly allocated objects, "
-            "a known limitation of software timing tests on general-purpose OS "
-            "hardware rather than algorithmic leakage — see Discussion/Limitations. "
-            "Dedicated power/EM side-channel hardware is required for a definitive "
-            "determination and is out of scope for this study."
+            f"|t|={abs(t_raw):.3f} > {threshold}: fixed and random timings are statistically "
+            "distinguishable. Re-run pinned (taskset) with minimal background load before "
+            "drawing conclusions; OS noise can also produce this."
         ),
     }
 
