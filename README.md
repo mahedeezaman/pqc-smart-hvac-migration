@@ -4,6 +4,17 @@ This repository contains the source code, experimental benchmark results, analys
 
 **A Non-Invasive Cloud-Based Migration Strategy for Post-Quantum Cybersecurity in Smart HVAC Systems: Architecture, Implementation, and Empirical Evaluation**
 
+> **Note:** This branch holds the code as originally submitted. Following peer review,
+> the code was revised in response to reviewer comments; see branch `revision1.0` / tag `v1.0-revision`.
+
+### Changes in Revision 1.0
+- ESP32-S3: PQClean ML-KEM-768 measurements added; infeasibility claim withdrawn.
+- Energy model removed.
+- Stress test redesigned (fixed workload, barrier start, 5 repeats); GIL-release check added.
+- TVLA enlarged to 100,000 samples per group with core pinning.
+- Added: hybrid X25519 + ML-KEM-768 benchmark, MQTT/TLS 1.3 broker experiment, ProVerif model.
+- Dependencies updated: liboqs 0.16.0, liboqs-python 0.16.0.2, paho-mqtt.
+
 ## 1. Overview
 
 This project evaluates a non-invasive proxy-based approach for introducing post-quantum cryptography (PQC) into smart HVAC systems without modifying existing HVAC controllers, their firmware, or vendor cloud infrastructure.
