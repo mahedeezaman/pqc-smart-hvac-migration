@@ -109,7 +109,7 @@ def plot_sidechannel_timing():
         ax1.set_title(f"TVLA Fixed vs.\\ Random\n"
                       f"$t={tvla['t_statistic']:.3f}$ "
                       f"(threshold $\\pm{tvla['threshold']}$) \u2014 "
-                      f"{'PASS' if tvla['passed'] else 'LEAK DETECTED'}")
+                      f"{'PASS' if tvla['passed'] else 'THRESHOLD EXCEEDED'}")
     else:
         ax1.axis("off")
         ax1.text(0.5, 0.5, "No TVLA data", ha="center", va="center")

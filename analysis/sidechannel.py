@@ -239,81 +239,147 @@ def _welch_t(a, b):
     return ((ma - mb) / den if den > 0 else 0.0), ma, mb
 
 
-def test_tvla_fixed_random(n_per_group: int = SC_TVLA_SAMPLES) -> dict:
+def _interleaved_decap_times(kem, group_a, group_b, seed: int = 12345):
     """
-    TEST 5: fixed-vs-random TVLA on ML-KEM-768 decapsulation.
-    Design:
-      * ONE ML-KEM keypair for both groups.
-      * Fixed group  : the same valid ciphertext, every time.
-      * Random group : a fresh valid ciphertext (encapsulated to the same public
-                       key), all generated BEFORE timing starts.
-      * Timed region : ONLY kem.decap_secret(ct)  (no signing, no HKDF).
-      * Groups are interleaved in a random (seeded) order; GC disabled while timing.
-      * Each ciphertext is read once (ct[::64] touches every cache line) BEFORE its timer
-        starts, so memory-cache effects are identical for both groups. Without this, the
-        100,000 scattered random ciphertexts are slightly slower to load than the single
-        fixed one, which looks like a timing difference but is not secret-dependent.
-    Run pinned to one core:  taskset -c 3 python3 run.py analysis sidechannel
+    Time kem.decap_secret() for every ciphertext in group_a and group_b (equal-length lists),
+    interleaved in a random, seeded order, with garbage collection disabled. Each ciphertext
+    is read once (ct[::64] touches every cache line) BEFORE its timer starts, so memory-cache
+    effects are the same for both groups. Returns (times_a_ns, times_b_ns).
     """
     import random
-    logger.info(f"TEST 5: TVLA fixed-vs-random, one keypair, decap_secret only "
-                f"- {n_per_group} samples per group")
+    n = len(group_a)
+    labels = [0] * n + [1] * n
+    random.Random(seed).shuffle(labels)
+    times_a, times_b = [], []
+    ia = ib = 0
+    for _ in range(2000):                      # warm-up, discarded
+        kem.decap_secret(group_a[0])
+    gc.collect()
+    gc.disable()
+    try:
+        for lab in labels:
+            if lab == 0:
+                ct = group_a[ia]; ia += 1
+                ct[::64]
+                t0 = now_ns(); kem.decap_secret(ct); times_a.append(now_ns() - t0)
+            else:
+                ct = group_b[ib]; ib += 1
+                ct[::64]
+                t0 = now_ns(); kem.decap_secret(ct); times_b.append(now_ns() - t0)
+    finally:
+        gc.enable()
+    return times_a, times_b
+
+
+def _t_summary(a, b, threshold):
+    """Welch t on the raw samples and on samples with the slowest 1% (pooled) removed."""
+    t_raw, ma, mb = _welch_t(a, b)
+    cut = sorted(a + b)[int(0.99 * (len(a) + len(b)))]
+    t_crop, _, _ = _welch_t([x for x in a if x <= cut], [x for x in b if x <= cut])
+    return {"t_statistic": round(t_raw, 4), "t_statistic_cropped_p99": round(t_crop, 4),
+            "mean_a_ms": round(ns_to_ms(ma), 4), "mean_b_ms": round(ns_to_ms(mb), 4),
+            "median_a_ms": round(ns_to_ms(statistics.median(a)), 4),
+            "median_b_ms": round(ns_to_ms(statistics.median(b)), 4),
+            "exceeds_threshold": abs(t_raw) > threshold or abs(t_crop) > threshold}
+
+
+def test_tvla_fixed_random(n_per_group: int = SC_TVLA_SAMPLES) -> dict:
+    """
+    TEST 5: fixed-vs-random TVLA on ML-KEM-768 decapsulation, plus a control.
+    Design:
+      * ONE ML-KEM keypair for everything.
+      * Main test: Fixed group = the same valid ciphertext every time; Random group = a fresh
+        valid ciphertext (encapsulated to the same public key), all generated BEFORE timing.
+      * Controls (isolate WHY the groups might differ; fixed-vs-random differs in content AND in
+        memory placement, since the random group uses 100,000 different objects):
+          - fixed A vs fixed B        : two different single ciphertexts
+          - fixed vs copies-of-fixed  : same content, 100,000 different memory objects
+          - copies-of-fixed vs random : both groups use 100,000 objects; only the content differs
+      * Timed region: ONLY kem.decap_secret(ct) (no signing, no HKDF).
+      * See _interleaved_decap_times() for ordering and cache handling.
+    Run pinned to one core:  taskset -c 3 python3 run.py analysis sidechannel
+    """
+    logger.info(f"TEST 5: TVLA fixed-vs-random + fixed-vs-fixed control, one keypair, "
+                f"decap_secret only - {n_per_group} samples per group")
+    threshold = 4.5
     kem = oqs.KeyEncapsulation(PRIMARY_KEM)
     pub = kem.generate_keypair()
     with oqs.KeyEncapsulation(PRIMARY_KEM) as enc:
         ct_fixed, _ = enc.encap_secret(pub)
+        ct_fixed_b, _ = enc.encap_secret(pub)
         random_cts = [enc.encap_secret(pub)[0] for _ in range(n_per_group)]
 
-    labels = [0] * n_per_group + [1] * n_per_group
-    random.Random(12345).shuffle(labels)
-    fixed, rand = [], []
-    ri = 0
-    for _ in range(2000):                      # warm-up, discarded
-        kem.decap_secret(ct_fixed)
-    gc.collect(); gc.disable()
-    try:
-        for lab in labels:
-            if lab == 0:
-                ct_fixed[::64]                   # read every cache line first (see docstring)
-                t0 = now_ns(); kem.decap_secret(ct_fixed); fixed.append(now_ns() - t0)
-            else:
-                ct = random_cts[ri]; ri += 1
-                ct[::64]
-                t0 = now_ns(); kem.decap_secret(ct); rand.append(now_ns() - t0)
-    finally:
-        gc.enable()
-
-    t_raw, mf, mr = _welch_t(fixed, rand)
-    # Supplementary: crop the slowest 1% of the pooled samples (OS-noise outliers).
-    cut = sorted(fixed + rand)[int(0.99 * (len(fixed) + len(rand)))]
-    t_crop, _, _ = _welch_t([x for x in fixed if x <= cut], [x for x in rand if x <= cut])
-    threshold = 4.5
-    passed = abs(t_raw) <= threshold
+    fixed, rand = _interleaved_decap_times(kem, [ct_fixed] * n_per_group, random_cts)
+    main = _t_summary(fixed, rand, threshold)
+    ctrl_a, ctrl_b = _interleaved_decap_times(kem, [ct_fixed] * n_per_group,
+                                              [ct_fixed_b] * n_per_group, seed=54321)
+    control = _t_summary(ctrl_a, ctrl_b, threshold)
+    copies = [bytes(bytearray(ct_fixed)) for _ in range(n_per_group)]   # same content, new objects
+    cp_a, cp_b = _interleaved_decap_times(kem, [ct_fixed] * n_per_group, copies, seed=11111)
+    control_copies = _t_summary(cp_a, cp_b, threshold)
+    cr_a, cr_b = _interleaved_decap_times(kem, copies, random_cts, seed=22222)
+    control_copies_random = _t_summary(cr_a, cr_b, threshold)
+    passed = abs(main["t_statistic"]) <= threshold
     try:
         cpus = sorted(os.sched_getaffinity(0))
     except Exception:
         cpus = None
-    logger.info(f"  t(raw) = {t_raw:.3f} | t(cropped p99) = {t_crop:.3f} | "
+    logger.info(f"  fixed-vs-random: t(raw) = {main['t_statistic']:.3f} | "
+                f"t(cropped p99) = {main['t_statistic_cropped_p99']:.3f} | "
                 f"{'PASS' if passed else 'EXCEEDS THRESHOLD'}")
+    for label, c in (("control fixed A vs fixed B", control),
+                     ("control fixed vs copies-of-fixed", control_copies),
+                     ("control copies-of-fixed vs random", control_copies_random)):
+        logger.info(f"  {label}: t(raw) = {c['t_statistic']:.3f} | "
+                    f"t(cropped p99) = {c['t_statistic_cropped_p99']:.3f} | "
+                    f"{'exceeds threshold' if c['exceeds_threshold'] else 'within threshold'}")
+
+    base = f"|t|={abs(main['t_statistic']):.3f} > {threshold} for fixed-vs-random. "
+    if passed:
+        interpretation = (f"|t|={abs(main['t_statistic']):.3f} <= {threshold}: no timing difference "
+                          "detected between fixed and random ciphertexts under these conditions.")
+    elif control_copies_random["exceeds_threshold"]:
+        interpretation = (base + "The difference persists when both groups use 100,000 distinct "
+                          "memory objects and only the ciphertext content differs, so memory "
+                          "placement does not fully explain it. It is small in absolute terms; "
+                          "its cause is unresolved (harness effects other than placement cannot "
+                          "be excluded, and a native-code analysis would be needed).")
+    elif control_copies["exceeds_threshold"]:
+        interpretation = (base + "Copies of the same ciphertext in distinct memory objects already "
+                          "differ from the single fixed object, and the difference disappears when "
+                          "both groups use distinct objects. The effect is therefore explained by "
+                          "memory placement of the input, not by its content.")
+    else:
+        interpretation = (base + "The controls do not isolate a cause (neither memory placement "
+                          "nor content alone reproduces it), so the result is inconclusive.")
     return {
         "test": "TVLA Fixed-vs-Random (ML-KEM-768 decap_secret, single keypair)",
         "method": "Welch's t-test, Goodwill et al. 2011",
         "channel": "timing only - not power/EM",
         "n_fixed": len(fixed), "n_random": len(rand),
-        "t_statistic": round(t_raw, 4), "t_statistic_cropped_p99": round(t_crop, 4),
+        "t_statistic": main["t_statistic"],
+        "t_statistic_cropped_p99": main["t_statistic_cropped_p99"],
         "threshold": threshold, "passed": passed,
-        "fixed_mean_ms": round(ns_to_ms(mf), 4), "random_mean_ms": round(ns_to_ms(mr), 4),
-        "fixed_median_ms": round(ns_to_ms(statistics.median(fixed)), 4),
-        "random_median_ms": round(ns_to_ms(statistics.median(rand)), 4),
+        "fixed_mean_ms": main["mean_a_ms"], "random_mean_ms": main["mean_b_ms"],
+        "fixed_median_ms": main["median_a_ms"], "random_median_ms": main["median_b_ms"],
+        "control_fixed_vs_fixed": {
+            "description": "two groups, each using one fixed ciphertext (A and B, different)",
+            "n_per_group": len(ctrl_a),
+            "t_statistic": control["t_statistic"],
+            "t_statistic_cropped_p99": control["t_statistic_cropped_p99"],
+            "mean_a_ms": control["mean_a_ms"], "mean_b_ms": control["mean_b_ms"],
+            "exceeds_threshold": control["exceeds_threshold"],
+        },
+        "control_fixed_vs_copies": {
+            "description": "single fixed ciphertext vs 100,000 distinct copies of it (same content)",
+            **{k: control_copies[k] for k in ("t_statistic", "t_statistic_cropped_p99",
+                                               "mean_a_ms", "mean_b_ms", "exceeds_threshold")}},
+        "control_copies_vs_random": {
+            "description": "100,000 copies of the fixed ciphertext vs 100,000 random ciphertexts",
+            **{k: control_copies_random[k] for k in ("t_statistic", "t_statistic_cropped_p99",
+                                                      "mean_a_ms", "mean_b_ms", "exceeds_threshold")}},
         "cpu_affinity": cpus,
-        "interpretation": (
-            f"|t|={abs(t_raw):.3f} <= {threshold}: no timing difference detected between "
-            "fixed and random ciphertexts under these conditions."
-            if passed else
-            f"|t|={abs(t_raw):.3f} > {threshold}: fixed and random timings are statistically "
-            "distinguishable. Re-run pinned (taskset) with minimal background load before "
-            "drawing conclusions; OS noise can also produce this."
-        ),
+        "interpretation": interpretation,
     }
 
 
